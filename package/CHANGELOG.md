@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Map pin names now use the vehicle's in-game name in the selected language.
+
 ## 1.2.0
 
 - Added a collapsible ShipPins Options menu on the large map using the game's map UI style.

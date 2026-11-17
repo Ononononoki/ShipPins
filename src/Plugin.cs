@@ -21,7 +21,7 @@ namespace ShipPins
     {
         public const string ModGuid = "onononoki.ShipPins";
         public const string ModName = "ShipPins";
-        public const string ModVersion = "1.2.0";
+        public const string ModVersion = "1.2.1";
         private const string VPlusGuid = "org.bepinex.plugins.valheim_plus";
         private const string VPlusPins = "ValheimPlus.GameClasses.displayCartsAndBoatsOnMap";
         private const string VPlusConfig = "ValheimPlus.Configurations.Configuration";
@@ -38,7 +38,7 @@ namespace ShipPins
         private static readonly AccessTools.FieldRef<ZDOMan, List<ZDO>[]> ObjectsBySector =
             AccessTools.FieldRefAccess<ZDOMan, List<ZDO>[]>("m_objectsBySector");
 
-        // the four prefabs v+ pins itself, with v+'s labels so the pins look the same with or without it
+        // the four prefabs v+ pins itself, with fallback labels for missing translations
         private static readonly Dictionary<string, string> VanillaLabels = new Dictionary<string, string>
         {
             { "Cart", "Cart" }, { "Raft", "Raft" }, { "Karve", "Karve" }, { "VikingShip", "Longship" }
@@ -56,6 +56,7 @@ namespace ShipPins
         private sealed class Kind
         {
             internal string Label;
+            internal string FallbackLabel;
             internal Sprite Icon;
             internal bool Vanilla; // one of the four v+ pins itself
             internal Category Category;
@@ -126,10 +127,19 @@ namespace ShipPins
                 Logger.LogWarning($"ships and carts that load are found by the search only (the game's Awake changed?): {ex.Message}");
             }
             if (_vplus) SilenceVPlus(harmony);
+            Localization.OnLanguageChange += RefreshPinLabels;
 
             if (!_vplus) Logger.LogInfo($"{ModName} {ModVersion} loaded, pinning every ship and cart");
             else if (_vplusSilenced) Logger.LogInfo($"{ModName} {ModVersion} loaded, pinning every ship and cart in place of V+'s boat and cart pins");
             else Logger.LogWarning($"{ModName} {ModVersion} loaded, V+'s boat pin code not found (V+ update?): V+ keeps its four vanilla pins whenever its map setting shows them, ShipPins pins the rest");
+        }
+
+        private void OnDestroy() => Localization.OnLanguageChange -= RefreshPinLabels;
+
+        // recreate pins with names in the newly selected language
+        private static void RefreshPinLabels()
+        {
+            if (_map) Clear(_map);
         }
 
         // v+'s boat and cart pin update (a postfix on the map update), and its map settings
@@ -354,7 +364,10 @@ namespace ShipPins
                 return;
             }
             // the pin type v+ uses, never saved, with the build icon in place of its own
-            pin = map.AddPin(pos, Minimap.PinType.Death, kind.Label, false, false, 0L, default);
+            var label = string.IsNullOrEmpty(kind.Label) ? null : Localization.instance.Localize(kind.Label);
+            if (string.IsNullOrEmpty(label) || (kind.Label[0] == '$' && label == "[" + kind.Label.Substring(1) + "]"))
+                label = kind.FallbackLabel;
+            pin = map.AddPin(pos, Minimap.PinType.Death, label, false, false, 0L, default);
             if (kind.Icon) pin.m_icon = kind.Icon;
             pin.m_doubleSize = true;
             Pins.Add(zdo, pin);
@@ -547,8 +560,14 @@ namespace ShipPins
             {
                 var piece = prefab.GetComponent<Piece>();
                 bool vanilla = VanillaLabels.TryGetValue(prefab.name, out var label);
-                if (!vanilla) label = piece && !string.IsNullOrEmpty(piece.m_name) ? Localization.instance.Localize(piece.m_name) : prefab.name;
-                kind = new Kind { Label = label, Icon = piece ? piece.m_icon : null, Vanilla = vanilla, Category = CategoryOf(prefab) };
+                kind = new Kind
+                {
+                    Label = piece ? piece.m_name : null,
+                    FallbackLabel = vanilla ? label : prefab.name,
+                    Icon = piece ? piece.m_icon : null,
+                    Vanilla = vanilla,
+                    Category = CategoryOf(prefab)
+                };
                 Log.LogInfo($"{prefab.name} is pinned as {kind.Category}");
             }
             Kinds[hash] = kind;

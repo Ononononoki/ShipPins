@@ -6,7 +6,7 @@ Ships and carts from mods such as OdinShip or LoxWagon get a map pin like the va
 
 ## What it does
 
-- Pins ships, carts, wagons, and siege machines built on the game's ship or cart components, using their build icons and in-game names.
+- Pins ships, carts, wagons, and siege machines built on the game's ship or cart components, using their build icons and in-game names in the selected language.
 - Pins follow their ship or cart every 2 seconds by default. The ship you steer has no pin because your own marker is there.
 - Known ships and carts are updated separately from the periodic background search for new objects. The search is spread across frames.
 - Pins are never saved to your map.
@@ -25,7 +25,7 @@ Overlapping ShipPins labels are hidden by default while their icons remain visib
 
 ## With ValheimPlus
 
-- V+'s displayCartsAndBoats option pins only the vanilla Cart, Raft, Karve, and Longship. With V+ installed, ShipPins switches that routine off and pins everything itself, so each object has one pin. Those four keep V+'s labels.
+- V+'s displayCartsAndBoats option pins only the vanilla Cart, Raft, Karve, and Longship. With V+ installed, ShipPins switches that routine off and pins everything itself, so each object has one pin.
 - It works whatever the server's V+ map setting says.
 - If a V+ update changes its pin code, ShipPins leaves V+'s four vanilla pins to V+, pins the rest, and logs a warning. In that fallback, the category switches affect only ShipPins' own pins.
 
