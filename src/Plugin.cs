@@ -14,14 +14,14 @@ namespace ShipPins
 {
     // pins every ship and cart on the map (every prefab with a Ship or Vagon component) with its build icon and name.
     // works on its own. with valheim plus installed it switches v+'s own boat and cart pins off, so each ship has one
-    // pin, and if that part of v+ cannot be found it leaves v+'s four vanilla pins to v+. client only
+    // pin, and if that part of v+ cannot be found it leaves v+'s vanilla pins to v+. client only
     [BepInPlugin(ModGuid, ModName, ModVersion)]
     [BepInDependency(VPlusGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
         public const string ModGuid = "onononoki.ShipPins";
         public const string ModName = "ShipPins";
-        public const string ModVersion = "1.2.1";
+        public const string ModVersion = "1.2.2";
         private const string VPlusGuid = "org.bepinex.plugins.valheim_plus";
         private const string VPlusPins = "ValheimPlus.GameClasses.displayCartsAndBoatsOnMap";
         private const string VPlusConfig = "ValheimPlus.Configurations.Configuration";
@@ -38,13 +38,14 @@ namespace ShipPins
         private static readonly AccessTools.FieldRef<ZDOMan, List<ZDO>[]> ObjectsBySector =
             AccessTools.FieldRefAccess<ZDOMan, List<ZDO>[]>("m_objectsBySector");
 
-        // the four prefabs v+ pins itself, with fallback labels for missing translations
+        // the prefabs v+ pins itself, with fallback labels for missing translations
         private static readonly Dictionary<string, string> VanillaLabels = new Dictionary<string, string>
         {
-            { "Cart", "Cart" }, { "Raft", "Raft" }, { "Karve", "Karve" }, { "VikingShip", "Longship" }
+            { "Cart", "Cart" }, { "Raft", "Raft" }, { "Karve", "Karve" }, { "VikingShip", "Longship" },
+            { "VikingShip_Ashlands", "Drakkar" }
         };
 
-        // the vanilla ships and the vanilla siege machines by prefab name, and the labels of their map switches
+        // the vanilla ships and the vanilla siege machines by prefab name, and the names of their map switches
         private static readonly HashSet<string> VanillaShipNames = new HashSet<string> { "Raft", "Karve", "VikingShip", "VikingShip_Ashlands" };
         private static readonly HashSet<string> SiegeNames = new HashSet<string> { "Catapult", "BatteringRam" };
         private static readonly string[] CategoryLabels = { "Vanilla ships", "Modded ships", "Vanilla carts", "Modded carts", "Siege carts" };
@@ -58,14 +59,21 @@ namespace ShipPins
             internal string Label;
             internal string FallbackLabel;
             internal Sprite Icon;
-            internal bool Vanilla; // one of the four v+ pins itself
+            internal bool Vanilla; // one of those v+ pins itself
             internal Category Category;
+        }
+
+        // a pin on the map and the kind it shows
+        private sealed class MapPin
+        {
+            internal Minimap.PinData Pin;
+            internal Kind Kind;
         }
 
         // prefab hash to its kind, null when the prefab is not a ship or cart (cached once the scene is up)
         private static readonly Dictionary<int, Kind> Kinds = new Dictionary<int, Kind>();
         // keyed by the ZDO object itself: a ZDO's own hash follows its id, which the game resets when it reuses the object
-        private static readonly Dictionary<ZDO, Minimap.PinData> Pins = new Dictionary<ZDO, Minimap.PinData>(new SameZdo());
+        private static readonly Dictionary<ZDO, MapPin> Pins = new Dictionary<ZDO, MapPin>(new SameZdo());
         // every ship and cart found so far, with the kind it was found as (a reused ZDO can come back as something else)
         private static readonly Dictionary<ZDO, Kind> Known = new Dictionary<ZDO, Kind>(new SameZdo());
         private static readonly List<ZDO> Gone = new List<ZDO>();
@@ -76,11 +84,13 @@ namespace ShipPins
 
         // new ships and carts are found by a pass over the world's objects, spread over frames: the first pass after the
         // map loads looks at FirstScanPerFrame sector slots and objects a frame, so the pins show at once, later passes
-        // at ScanPerFrame and at most every SearchSeconds. ships and carts that load near the player are added at once.
+        // at ScanPerFrame and at most every SearchSeconds, far less often while nobody else is in the world to build one far
+        // away. ships and carts that load near the player are added at once.
         // -1 is no pass running
         private const int FirstScanPerFrame = 20000;
         private const int ScanPerFrame = 2000;
         private const float SearchSeconds = 30f;
+        private const float SoloSearchSeconds = 300f;
         private static int _scanAt = -1;
         private static float _searchTimer = float.MaxValue;
         private static bool _firstPass = true;
@@ -94,7 +104,7 @@ namespace ShipPins
         {
             Log = Logger;
             _enabled = Config.Bind("General", "Enabled", true,
-                "Pin every ship and cart on the map, modded ones included. With ValheimPlus installed, its own four boat and cart pins are replaced, so each ship has one pin. Off: no pins from this mod (V+ shows its own again).");
+                "Pin every ship and cart on the map, modded ones included. With ValheimPlus installed, its own boat and cart pins are replaced, so each ship has one pin. Off: no pins from this mod (V+ shows its own again).");
             _updateSeconds = Config.Bind("General", "UpdateSeconds", 2f,
                 new ConfigDescription("How often the pins move to where the ships and carts are, in seconds (V+ uses 5).", new AcceptableValueRange<float>(0.5f, 10f)));
             _iconSize = Config.Bind("General", "IconSize", 1.5f,
@@ -115,7 +125,7 @@ namespace ShipPins
             _vplus = Chainloader.PluginInfos.ContainsKey(VPlusGuid);
             var harmony = new Harmony(ModGuid);
             harmony.Patch(AccessTools.Method(typeof(Minimap), "UpdateMap"), postfix: new HarmonyMethod(typeof(Plugin), nameof(UpdatePins)));
-            harmony.Patch(AccessTools.Method(typeof(Minimap), "UpdatePins"), postfix: new HarmonyMethod(typeof(Plugin), nameof(FitPins)));
+            harmony.Patch(AccessTools.Method(typeof(Minimap), "UpdatePins"), postfix: new HarmonyMethod(typeof(Plugin), nameof(FitPins)) { priority = Priority.Last });
             try
             {
                 var loaded = new HarmonyMethod(typeof(Plugin), nameof(Loaded));
@@ -131,15 +141,16 @@ namespace ShipPins
 
             if (!_vplus) Logger.LogInfo($"{ModName} {ModVersion} loaded, pinning every ship and cart");
             else if (_vplusSilenced) Logger.LogInfo($"{ModName} {ModVersion} loaded, pinning every ship and cart in place of V+'s boat and cart pins");
-            else Logger.LogWarning($"{ModName} {ModVersion} loaded, V+'s boat pin code not found (V+ update?): V+ keeps its four vanilla pins whenever its map setting shows them, ShipPins pins the rest");
+            else Logger.LogWarning($"{ModName} {ModVersion} loaded, V+'s boat pin code not found (V+ update?): V+ keeps its own vanilla pins whenever its map setting shows them, ShipPins pins the rest");
         }
 
         private void OnDestroy() => Localization.OnLanguageChange -= RefreshPinLabels;
 
-        // recreate pins with names in the newly selected language
+        // recreate pins with names in the newly selected language, the menu follows with the next update
         private static void RefreshPinLabels()
         {
             if (_map) Clear(_map);
+            _menuStale = true;
         }
 
         // v+'s boat and cart pin update (a postfix on the map update), and its map settings
@@ -196,12 +207,13 @@ namespace ShipPins
         // seconds each known one gets its pin where it is
         private static void UpdatePins(Minimap __instance, Player player, float dt)
         {
-            if (_failed) return;
+            if (_failed && __instance == _map) return;
             try
             {
                 if (__instance != _map)
                 {
                     // a new map (another world, a relog): the old pins went with the old one, the search starts at once
+                    _failed = false;
                     Pins.Clear();
                     _map = __instance;
                     _timer = float.MaxValue;
@@ -213,9 +225,11 @@ namespace ShipPins
                     _optionsButton = null;
                     _optionsPanel = null;
                     _optionsArrow = null;
+                    _optionsLabel = null;
                     _optionsOpen = false;
                 }
                 if (_switches == null) MakeSwitches(__instance);
+                if (_menuStale) LabelMenu();
                 SetSwitchesActive(_enabled.Value && _showMapToggles.Value);
                 if (!_enabled.Value)
                 {
@@ -227,7 +241,7 @@ namespace ShipPins
                 ForgetOtherWorld();
 
                 _searchTimer += dt;
-                if (_scanAt < 0 && _searchTimer >= SearchSeconds)
+                if (_scanAt < 0 && _searchTimer >= (_firstPass || ZNet.instance.GetNrOfPlayers() > 1 ? SearchSeconds : SoloSearchSeconds))
                 {
                     _searchTimer = 0f;
                     _scanAt = 0;
@@ -309,8 +323,8 @@ namespace ShipPins
 
         private static void Unpin(Minimap map, ZDO zdo)
         {
-            if (!Pins.TryGetValue(zdo, out var pin)) return;
-            map.RemovePin(pin);
+            if (!Pins.TryGetValue(zdo, out var shown)) return;
+            map.RemovePin(shown.Pin);
             Pins.Remove(zdo);
         }
 
@@ -335,12 +349,13 @@ namespace ShipPins
             }
         }
 
-        // another world (a relog): the ships known before belong to the old one
+        // another world (a relog): the ships known before belong to the old one, and its prefabs are gone
         private static void ForgetOtherWorld()
         {
             if (ReferenceEquals(ZDOMan.instance, _knownFor)) return;
             _knownFor = ZDOMan.instance;
             Known.Clear();
+            Kinds.Clear();
         }
 
         // like v+'s pins: the build icon at the ship or cart, moved there each update. the ship the player steers has
@@ -348,29 +363,60 @@ namespace ShipPins
         private static void Pin(Minimap map, Ship steered, ZDO zdo, Kind kind)
         {
             var pos = zdo.GetPosition();
-            bool has = Pins.TryGetValue(zdo, out var pin);
+            bool has = Pins.TryGetValue(zdo, out var shown);
             if (steered && Vector3.Distance(steered.transform.position, pos) < 0.01f)
             {
                 if (has)
                 {
-                    map.RemovePin(pin);
+                    map.RemovePin(shown.Pin);
                     Pins.Remove(zdo);
                 }
                 return;
             }
             if (has)
             {
-                pin.m_pos = pos;
+                shown.Pin.m_pos = pos;
                 return;
             }
             // the pin type v+ uses, never saved, with the build icon in place of its own
             var label = string.IsNullOrEmpty(kind.Label) ? null : Localization.instance.Localize(kind.Label);
             if (string.IsNullOrEmpty(label) || (kind.Label[0] == '$' && label == "[" + kind.Label.Substring(1) + "]"))
                 label = kind.FallbackLabel;
-            pin = map.AddPin(pos, Minimap.PinType.Death, label, false, false, 0L, default);
-            if (kind.Icon) pin.m_icon = kind.Icon;
+            var pin = map.AddPin(pos, Minimap.PinType.Death, label, false, false, 0L, default);
+            var icon = IconOf(kind, zdo.GetPrefab());
+            if (icon) pin.m_icon = icon;
             pin.m_doubleSize = true;
-            Pins.Add(zdo, pin);
+            Pins.Add(zdo, new MapPin { Pin = pin, Kind = kind });
+        }
+
+        // the build icon, read again when it is gone. a prefab without one takes the icon of the game's own ship or cart, the
+        // pin type's own icon is a skull
+        private static Sprite IconOf(Kind kind, int hash)
+        {
+            if (kind.Icon) return kind.Icon;
+            var prefab = ZNetScene.instance.GetPrefab(hash);
+            kind.Icon = BuildIcon(prefab);
+            if (!kind.Icon) kind.Icon = BuildIcon(ZNetScene.instance.GetPrefab(prefab && prefab.GetComponent<Ship>() ? "Karve" : "Cart"));
+            return kind.Icon;
+        }
+
+        // another map mod can draw its own icon for this pin type, then the build icon goes back on
+        private static void KeepIcon(Minimap.PinData pin, Sprite icon)
+        {
+            if (!icon || !pin.m_iconElement || ReferenceEquals(pin.m_iconElement.sprite, icon)) return;
+            pin.m_icon = icon;
+            pin.m_iconElement.sprite = icon;
+            if (_loggedIcon) return;
+            _loggedIcon = true;
+            Log.LogInfo("another mod changed the icon of a ship or cart pin, ShipPins puts its own back");
+        }
+
+        private static bool _loggedIcon;
+
+        private static Sprite BuildIcon(GameObject prefab)
+        {
+            var piece = prefab ? prefab.GetComponent<Piece>() : null;
+            return piece ? piece.m_icon : null;
         }
 
         // each frame after the game places the pins: this mod's icons get their own size (the game only knows normal and
@@ -383,9 +429,11 @@ namespace ShipPins
             float size = normal * _iconSize.Value;
             float drop = (size - normal) * 0.5f + normal * NameGap;
             LabelRects.Clear();
-            foreach (var pin in Pins.Values)
+            foreach (var shown in Pins.Values)
             {
+                var pin = shown.Pin;
                 if (!pin.m_uiElement) continue;
+                KeepIcon(pin, shown.Kind.Icon);
                 pin.m_uiElement.sizeDelta = new Vector2(size, size);
                 var name = pin.m_NamePinData?.PinNameRectTransform;
                 if (name) name.anchoredPosition = pin.m_uiElement.anchoredPosition + new Vector2(0f, -drop);
@@ -428,6 +476,8 @@ namespace ShipPins
         private static Button _optionsButton;
         private static RectTransform _optionsPanel;
         private static TMPro.TMP_Text _optionsArrow;
+        private static TMPro.TMP_Text _optionsLabel;
+        private static bool _menuStale; // the menu's texts are not in the selected language yet
         private static bool _optionsOpen;
         private const float RowGap = 6f;
 
@@ -461,7 +511,7 @@ namespace ShipPins
             headerToggle.onValueChanged = new Toggle.ToggleEvent();
             headerToggle.gameObject.SetActive(false);
             var label = UnityEngine.Object.Instantiate(template.GetComponentInChildren<TMPro.TMP_Text>(true), header);
-            label.text = "ShipPins Options";
+            _optionsLabel = label;
             label.rectTransform.anchorMin = label.rectTransform.anchorMax = new Vector2(1f, 0.5f);
             label.rectTransform.anchoredPosition += template.GetComponent<RectTransform>().anchoredPosition;
             _optionsArrow = UnityEngine.Object.Instantiate(label, header);
@@ -500,7 +550,6 @@ namespace ShipPins
                 toggle.name = "ShipPins " + CategoryLabels[i];
                 // the copy carries the game's listener, which would flip "visible to other players"
                 toggle.onValueChanged = new Toggle.ToggleEvent();
-                SetLabel(toggle.gameObject, CategoryLabels[i]);
                 toggle.isOn = _shows[i].Value;
                 int index = i;
                 toggle.onValueChanged.AddListener(on =>
@@ -511,7 +560,19 @@ namespace ShipPins
                 _switches[i] = toggle;
                 _switchRows[i] = row;
             }
+            LabelMenu();
             Log.LogInfo("ShipPins Options opens the category panel, collapsed whenever the map opens");
+        }
+
+        // the menu's texts in the selected language
+        private static void LabelMenu()
+        {
+            _menuStale = false;
+            if (_switches == null) return;
+            var texts = MenuTexts.In(Localization.instance.GetSelectedLanguage());
+            if (_optionsLabel) _optionsLabel.text = texts[0];
+            for (int i = 0; i < _switches.Length; i++)
+                if (_switches[i]) SetLabel(_switches[i].gameObject, texts[i + 1]);
         }
 
         // the text of a copied toggle, whichever text component the game uses
@@ -544,7 +605,7 @@ namespace ShipPins
         // takes every pin of this mod off the map
         private static void Clear(Minimap map)
         {
-            foreach (var pin in Pins.Values) map.RemovePin(pin);
+            foreach (var shown in Pins.Values) map.RemovePin(shown.Pin);
             Pins.Clear();
             _timer = float.MaxValue;
         }
@@ -564,7 +625,6 @@ namespace ShipPins
                 {
                     Label = piece ? piece.m_name : null,
                     FallbackLabel = vanilla ? label : prefab.name,
-                    Icon = piece ? piece.m_icon : null,
                     Vanilla = vanilla,
                     Category = CategoryOf(prefab)
                 };

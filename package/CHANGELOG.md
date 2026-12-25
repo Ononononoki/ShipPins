@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+
+- Ship and cart pins keep their own icons when another map mod draws over them, and one without an icon no longer shows a skull.
+- Lighter in single player.
+- The ShipPins Options menu follows the game's language.
+- Shorter description.
+
 ## 1.2.1
 
 - Map pin names now use the vehicle's in-game name in the selected language.

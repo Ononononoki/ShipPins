@@ -22,7 +22,7 @@
 
   <!-- v+ is not referenced, its internals are found by name at run time -->
   <ItemGroup>
-    <Compile Remove="test\**" />
+    <Compile Remove="test\**;release_*\**" />
     <Reference Include="BepInEx"><HintPath>$(ProfilePath)\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(ProfilePath)\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_valheim"><HintPath>$(Managed)\assembly_valheim.dll</HintPath><Private>false</Private></Reference>
